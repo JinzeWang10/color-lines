@@ -664,12 +664,8 @@
     onShow() {
       if (shouldAutoTutorial()) openTutorial();
     },
-    onWarn(rem) {
-      setStatus(`再玩 ${Math.ceil(rem / 60)} 分钟就要休息啦，注意时间~`, 'over');
-    },
-    onLock() {
-      hideOverlay();
-      setStatus('今天的游戏时间到啦，明天再来。', 'over');
+    onWarn(message) {
+      setStatus(message, 'over limit-warning');
     },
   };
 

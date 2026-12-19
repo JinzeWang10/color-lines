@@ -267,10 +267,10 @@
     </section>
 
     <!-- 防沉迷锁定遮罩（不可关闭；两个游戏共用，所以放在视图外面） -->
-    <div id="lock-overlay" class="overlay lock-overlay hidden">
+    <div id="lock-overlay" class="overlay lock-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="lock-title" aria-describedby="lock-text lock-countdown">
       <div class="overlay-card">
         <div class="lock-emoji">🌙</div>
-        <div class="overlay-title">今天玩得够久啦</div>
+        <div class="overlay-title" id="lock-title"></div>
         <div class="lock-text" id="lock-text"></div>
         <div class="lock-split" id="lock-split"></div>
         <div class="lock-countdown" id="lock-countdown"></div>

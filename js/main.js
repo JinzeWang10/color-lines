@@ -303,13 +303,6 @@
     $('overlay').classList.add('hidden');
   }
 
-  // ---- 防沉迷锁定（遮罩由 app.js 弹，这里收拾本游戏的状态）----
-  function onLock() {
-    hideOverlay();
-    play.selected = null;
-    setStatus('今天的游戏时间到啦，明天再来。', 'over');
-  }
-
   // ===================== 复盘视图 =====================
   const review = {
     session: null,
@@ -598,10 +591,9 @@
         if (!review.session) clearReplay();
       }
     },
-    onWarn(rem) {
-      setStatus(`再玩 ${Math.ceil(rem / 60)} 分钟就要休息啦，注意时间~`, 'over');
+    onWarn(message) {
+      setStatus(message, 'over limit-warning');
     },
-    onLock,
   };
 
   document.addEventListener('DOMContentLoaded', () => {

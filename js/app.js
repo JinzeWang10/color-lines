@@ -4,7 +4,7 @@
  * 防沉迷管的是"今天一共玩了多久"，所以全站只有一个计时器、一份上限；
  * 但每一秒都记在当时在玩的那个游戏名下，锁屏和统计看板上能分开看。
  *
- * 本文件最后加载：各游戏先在 CL.games 上挂好自己的钩子（onShow / onWarn / onLock），
+ * 本文件最后加载：各游戏先在 CL.games 上挂好自己的钩子（onShow / onWarn），
  * DOMContentLoaded 时它们先各自初始化，这里再统一接管。
  */
 (function (global) {
@@ -68,10 +68,7 @@
 
   /** 游戏里每次操作前调用：锁了就弹遮罩并返回 false；没锁就记一次活跃。 */
   function guard() {
-    if (limit.isLocked()) {
-      showLock();
-      return false;
-    }
+    if (limit.isLocked()) return false;
     limit.bump();
     sound.unlock();
     return true;
@@ -82,39 +79,60 @@
     const totalMin = Math.ceil(ms / 60000);
     const h = Math.floor(totalMin / 60);
     const m = totalMin % 60;
-    return h ? `${h} 小时 ${m} 分钟` : `${m} 分钟`;
+    return [h && `${h} 小时`, m && `${m} 分钟`].filter(Boolean).join(' ') || '不到 1 分钟';
   }
 
-  /** "今天：彩球连珠 52 分钟 · 2048 38 分钟"；只玩了一个游戏就不必拆开说。 */
+  /** 只玩了一个游戏就不必拆开说。 */
   function splitText() {
     const by = limit.byGame();
     const parts = GAME_ORDER.filter((id) => (by[id] || 0) >= 60)
       .map((id) => `${GAMES[id].name} ${Math.round(by[id] / 60)} 分钟`);
-    return parts.length > 1 ? '今天：' + parts.join(' · ') : '';
+    return parts.length > 1 ? parts.join(' · ') : '';
   }
 
-  function showLock() {
-    $('lock-text').innerHTML = `已经玩了 ${limit.limitMinutes()} 分钟，休息一下眼睛，<br>明天再来玩吧！`;
+  function updateLock() {
+    const night = limit.isNight();
+    $('lock-title').textContent = night ? '夜深了，该休息啦' : '今天玩得够久啦';
+    $('lock-text').textContent = `已经玩了 ${limit.playedMinutes()} 分钟，` +
+      (night ? '好好睡一觉吧。' : '让眼睛休息一下吧。');
     $('lock-split').textContent = splitText();
-    $('lock-countdown').textContent = `距离明天还有 ${fmtCountdown(limit.msUntilReset())}`;
-    $('lock-overlay').classList.remove('hidden');
-    Object.keys(games).forEach((id) => games[id].onLock && games[id].onLock());
+    $('lock-countdown').textContent = `早上 06:00 恢复，还剩 ${fmtCountdown(limit.msUntilReset())}`;
+  }
+
+  function setLocked(locked) {
+    if (locked) updateLock();
+    if (!locked) {
+      document.querySelectorAll('.limit-warning').forEach(el => {
+        el.textContent = '';
+        el.classList.remove('limit-warning', 'over');
+      });
+    }
+    // 保留棋盘和结算弹窗，解锁后可以接着玩。
+    document.querySelectorAll('.topbar, .view').forEach(el => { el.inert = locked; });
+    $('lock-overlay').classList.toggle('hidden', !locked);
   }
 
   function setupLimit() {
-    limit.onWarn = (rem) => {
+    limit.onWarn = (rem, beforeNight) => {
       const hooks = games[playingGame()];
-      if (hooks && hooks.onWarn) hooks.onWarn(rem);
+      const message = beforeNight ? '23:00 就要休息啦，早上 06:00 可以继续玩。'
+        : `再玩 ${Math.ceil(rem / 60)} 分钟就要休息啦，注意时间~`;
+      if (hooks && hooks.onWarn) hooks.onWarn(message);
     };
-    limit.onLock = showLock;
+    limit.onLock = () => setLocked(true);
+    limit.onUnlock = () => setLocked(false);
     limit.onTick = (seconds, remaining, counted) => {
       beacon.tick(limit.byGame(), counted);
-      if (limit.isLocked() && !$('lock-overlay').classList.contains('hidden')) {
-        $('lock-countdown').textContent = `距离明天还有 ${fmtCountdown(limit.msUntilReset())}`;
-      }
+      if (remaining === 0) updateLock();
     };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') limit.isLocked();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (limit.isLocked()) event.stopImmediatePropagation();
+    }, true);
     limit.start();
-    if (limit.isLocked()) showLock();
+    if (limit.isLocked()) setLocked(true);
   }
 
   // ---- 音效开关（每个游戏侧栏各有一个按钮，状态全站共用）----

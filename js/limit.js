@@ -1,5 +1,5 @@
 /**
- * 防沉迷：按自然日累计"真正在玩"的时间，达上限锁定，临近提醒，过零点清零。
+ * 防沉迷：按本地 06:00 划分计时日，夜间收紧同一份累计额度。
  *
  * 设计要点：
  *  - 只在"游戏页 + 页面可见 + 最近有操作"时计时（看复盘、挂机、切走都不算）。
@@ -12,28 +12,32 @@
   'use strict';
 
   const KEY = 'color-lines.playtime';
+  const RESET_HOUR = 6;
+  const NIGHT_HOUR = 23;
   const DEFAULTS = {
     dailyLimitSec: 90 * 60, // 每天 1.5 小时
+    nightLimitSec: 30 * 60, // 夜间可用总额，包含白天已玩的时间
     idlePauseSec: 120, // 超过 2 分钟无操作则暂停计时
     warnRemainingSec: 600, // 剩 10 分钟时提醒一次
   };
 
-  function todayStr() {
-    const d = new Date();
+  function playDate(now) {
+    const d = new Date(now);
+    if (d.getHours() < RESET_HOUR) d.setDate(d.getDate() - 1);
     return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
   }
 
-  function load() {
+  function load(date) {
     try {
       const o = JSON.parse(localStorage.getItem(KEY) || 'null');
-      if (o && o.date === todayStr()) {
+      if (o && o.date === date) {
         const seconds = o.seconds | 0;
         // 分游戏记账是后加的，之前只有彩球连珠一个游戏，旧数据全记在它名下
         const games = o.games && typeof o.games === 'object' ? o.games : { lines: seconds };
         return { date: o.date, seconds, games };
       }
     } catch (e) {}
-    return { date: todayStr(), seconds: 0, games: {} };
+    return { date, seconds: 0, games: {} };
   }
 
   function save(state) {
@@ -45,14 +49,16 @@
   class PlayLimit {
     constructor(opts) {
       this.cfg = Object.assign({}, DEFAULTS, opts || {});
-      this.state = load();
+      this.state = load(playDate(new Date()));
       this.lastActivity = Date.now();
       this.warned = false;
-      this.locked = this.state.seconds >= this.cfg.dailyLimitSec;
+      this.nightWarned = false;
+      this.locked = this.remaining() === 0;
       this.isActive = () => true; // 由外部注入：是否在游戏页且页面可见
       this.currentGame = () => null; // 由外部注入：这一秒记在哪个游戏名下（null 只计总数）
-      this.onWarn = null; // (remainingSec)
+      this.onWarn = null; // (remainingSec, 是否即将到 23:00)
       this.onLock = null; // ()
+      this.onUnlock = null;
       this.onTick = null; // (seconds, remainingSec, countedGame) countedGame：这一秒记给了谁，没计时为 null
       this._timer = null;
     }
@@ -68,14 +74,32 @@
       this.lastActivity = Date.now();
     }
 
-    _tick() {
-      // 跨天重置
-      if (this.state.date !== todayStr()) {
-        this.state = { date: todayStr(), seconds: 0, games: {} };
+    // 操作前也检查，后台标签页的定时器可能被浏览器暂停。
+    _sync(now) {
+      const date = playDate(now);
+      const saved = load(date);
+      if (this.state.date !== date) {
+        this.state = saved;
         this.warned = false;
-        this.locked = false;
-        save(this.state);
+        this.nightWarned = false;
+      } else if (saved.seconds > this.state.seconds) {
+        this.state = saved;
       }
+      this._updateLock(now);
+    }
+
+    _updateLock(now) {
+      const locked = this.remaining(now) === 0;
+      if (locked === this.locked) return;
+      this.locked = locked;
+      if (locked) {
+        if (this.onLock) this.onLock();
+      } else if (this.onUnlock) this.onUnlock();
+    }
+
+    _tick() {
+      const now = new Date();
+      this._sync(now);
       const idle = (Date.now() - this.lastActivity) / 1000 > this.cfg.idlePauseSec;
       let counted = null;
       if (!this.locked && this.isActive() && !idle) {
@@ -86,17 +110,18 @@
           games[counted] = (games[counted] | 0) + 1;
         }
         save(this.state);
-        const rem = this.remaining();
-        if (!this.warned && rem <= this.cfg.warnRemainingSec && rem > 0) {
+        const rem = this.remaining(now);
+        const untilNight = (NIGHT_HOUR - now.getHours()) * 3600 - now.getMinutes() * 60 - now.getSeconds();
+        if (untilNight > 0 && untilNight <= 300 && this.state.seconds >= this.cfg.nightLimitSec && rem >= untilNight) {
+          if (!this.nightWarned && this.onWarn) this.onWarn(untilNight, true);
+          this.nightWarned = true;
+        } else if (!this.warned && rem <= this.cfg.warnRemainingSec && rem > 0) {
           this.warned = true;
           if (this.onWarn) this.onWarn(rem);
         }
-        if (this.state.seconds >= this.cfg.dailyLimitSec) {
-          this.locked = true;
-          if (this.onLock) this.onLock();
-        }
+        this._updateLock(now);
       }
-      if (this.onTick) this.onTick(this.state.seconds, this.remaining(), counted);
+      if (this.onTick) this.onTick(this.state.seconds, this.remaining(now), counted);
     }
 
     /** 今天各游戏分别玩了多少秒：{ lines: 秒, 2048: 秒 }。 */
@@ -104,20 +129,26 @@
       return Object.assign({}, this.state.games);
     }
 
-    remaining() {
-      return Math.max(0, this.cfg.dailyLimitSec - this.state.seconds);
+    isNight(now = new Date()) {
+      return now.getHours() >= NIGHT_HOUR || now.getHours() < RESET_HOUR;
+    }
+    remaining(now = new Date()) {
+      const cap = this.isNight(now) ? Math.min(this.cfg.dailyLimitSec, this.cfg.nightLimitSec) : this.cfg.dailyLimitSec;
+      return Math.max(0, cap - this.state.seconds);
     }
     isLocked() {
+      this._sync(new Date());
       return this.locked;
     }
-    limitMinutes() {
-      return Math.round(this.cfg.dailyLimitSec / 60);
+    playedMinutes() {
+      return Math.floor(this.state.seconds / 60);
     }
 
-    /** 距离明天零点还有多久（ms）。 */
+    /** 距离下次本地 06:00 还有多久（ms）。 */
     msUntilReset() {
       const d = new Date();
-      const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 0, 0, 0, 0);
+      const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), RESET_HOUR);
+      if (next <= d) next.setDate(next.getDate() + 1);
       return next - d;
     }
   }

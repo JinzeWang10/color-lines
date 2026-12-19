@@ -223,6 +223,7 @@ ok(reloaded.byGame()['2048'] === 3 && reloaded.isLocked(), '分游戏秒数和�
 
 // 14c. 旧存档（还没分游戏时）当天的秒数全算彩球连珠
 const now = new Date();
+if (now.getHours() < 6) now.setDate(now.getDate() - 1); // 计时日从本地 06:00 开始
 localStorage._d = {
   'color-lines.playtime': JSON.stringify({
     date: `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`,
